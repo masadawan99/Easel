@@ -158,7 +158,8 @@ wrap_window_delegate! {
             CLOSING.with(|v| v.set(true));
             let hosts = UI.with(|u| u.try_borrow().ok().and_then(|d| d.as_ref().map(|d|
                 d.live.values().filter_map(|v| v.browser()?.host()).collect::<Vec<_>>())));
-            hosts.map_or(1, |v| v.iter().all(|h| h.is_ready_to_be_closed()!=0 || h.try_close_browser()!=0) as i32)
+            hosts.map_or(1, |v| // Ask every tab, not only up to the first one that needs time.
+                v.iter().fold(true, |ok, h| (h.is_ready_to_be_closed()!=0 || h.try_close_browser()!=0) && ok) as i32)
         }
         fn on_window_destroyed(&self, _win: Option<&mut Window>) {
             EXIT.with(|v| v.set(true));
@@ -274,6 +275,7 @@ impl Desktop {
     }
     fn show(&mut self) {
         let t = &self.state.tabs[self.state.active];
+        self.dropping.remove(&t.id);
         for (&id, v) in &self.live {
             v.set_visible((id == t.id) as i32);
         }
@@ -299,6 +301,10 @@ impl Desktop {
         use Action::*;
         let id = self.state.tabs[self.state.active].id;
         let browser = self.live.get(&id).and_then(|v| v.browser());
+        // Using tabs again means a window close was cancelled at a "leave page?" prompt.
+        if matches!(action, Open(_) | Pick(_) | Shift(..) | Reopen | Reload | Raise) {
+            CLOSING.with(|v| v.set(false));
+        }
         match action {
             Open(url) => self.state.open(url),
             Pick(i) => self.state.select(i.min(self.state.tabs.len() - 1)),
