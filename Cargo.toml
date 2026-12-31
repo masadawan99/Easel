@@ -1,0 +1,27 @@
+[package]
+name = "easel"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:cef"]
+
+[[bin]]
+name = "easel"
+required-features = ["desktop"]
+
+[dependencies]
+cef = { version = "=158.1.1", optional = true, default-features = false, features = ["sandbox"] }
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+url = "2"
+ttf-parser = "0.25"
+tiny_http = "0.12"
+walkdir = "2"
+sha2 = "0.10"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

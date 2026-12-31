@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Easel
+GenericName=Design client
+Comment=Unofficial client for Figma
+Exec=/usr/bin/easel %u
+Icon=easel
+Terminal=false
+Categories=Graphics;VectorGraphics;
+MimeType=x-scheme-handler/figma;
+StartupNotify=true
+StartupWMClass=easel
