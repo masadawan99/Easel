@@ -1,4 +1,6 @@
+pub mod bell;
 pub mod fonts;
+pub mod plugins;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, time::Instant};
 use url::Url;

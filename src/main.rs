@@ -1,3 +1,4 @@
+mod notifications;
 use cef::*;
 mod idle;
 mod strip;
@@ -55,6 +56,7 @@ fn main() {
     ) == 1
     {
         run_message_loop();
+        notifications::stop();
         shutdown();
     } else {
         std::process::exit(get_exit_code());
@@ -266,6 +268,7 @@ enum Action {
     Title(String),
     Address(String),
     Bounds,
+    ImportPlugin(PathBuf),
     Strip(String, u64, i32, i32),
     Menu(i32),
     Probe(i32, bool),

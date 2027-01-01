@@ -25,9 +25,19 @@ dpkg-deb -I easel_*.deb
 dpkg-deb -c easel_*.deb
 ```
 
-The first command exercises routing, session transitions and fonts without Chromium. DejaVu Sans enables the positive font test. The second checks Rust types without linking. The package build uses thin LTO, one codegen unit and stripped symbols. The script expects the default Cargo build directory and writes `easel_0.2.0_amd64.deb` here. It uses t64 library names with older alternatives where appropriate. Verify dependencies on a clean target and check `ldd /opt/easel/libcef.so` for missing libraries.
+The first command exercises routing, session transitions, fonts, plugin manifests and notification filtering without Chromium. DejaVu Sans enables the positive font test. The second checks Rust types without linking. The package build uses thin LTO, one codegen unit and stripped symbols. The script expects the default Cargo build directory and writes `easel_0.2.0_amd64.deb` here. It uses t64 library names with older alternatives where appropriate. Verify dependencies on a clean target and check `ldd /opt/easel/libcef.so` for missing libraries.
 
 The executable uses an origin-relative library search path. The package includes a per-executable AppArmor user namespace allowance for Ubuntu. The profile otherwise runs unconfined. Chromium's sandbox stays enabled. When supplied by CEF, the Linux sandbox helper is installed root-owned with mode 4755. **Only package trusted CEF artifacts.** Without the helper the kernel must permit unprivileged user namespaces. Keep the sandbox enabled when diagnosing launch failures. Easel configures no remote debugging port.
+
+## Development plugins
+
+**Only import trusted plugins. Plugin code runs with page access** and can read or change your Figma documents and act as you. The manifest permissions do not sandbox it. Choose **Plugins → Import manifest…** in the tab strip, select a local `manifest.json`, then choose a plugin or command and press **Run** in an editable file. **Remove** forgets the whole plugin and leaves its files in place. **Done** returns to tabs.
+
+The local strip controls the file chooser and registry (`~/.local/share/easel/plugins.json`). Web pages cannot supply file paths or request imports. Keep built JavaScript and any HTML under the manifest directory. Easel reads them again on each run (16 MiB total). Reimport after changing names or menu commands. Single and named UI pages are supported. Widgets and parameter prompts are unsupported. This uses Figma’s internal console API, which can change, may close another running plugin and may require a file reload. Client storage uses page IndexedDB.
+
+## Desktop notifications
+
+Every 30 seconds Easel checks the bell feed from one active www.figma.com tab. The first successful response sets a silent baseline. Later unread arrivals appear via the freedesktop notification service (`libnotify-bin`), grouped above three at once. Comment text may appear on the lock screen. Supported file links open on click within two minutes if the desktop supports actions. Polling needs a signed-in session and depends on Figma’s internal feed format.
 
 ## Controls
 
@@ -70,7 +80,7 @@ Test cold sign-in, popup return, restart, deep links while running, uploads, exp
 * On launch Easel scans regular TTF, OTF, TTC and OTC files up to 128 MiB in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`. Restart after changes. Symlinks are skipped. Variable axes are reported without expanding named instances.
 * A background HTTP listener on 127.0.0.1 port 44950 implements listing and retrieval using the [font-agent HTTP schema](https://github.com/sudosubin/figma-agent). Only requests with the exact https://www.figma.com origin and local Host are served. Opaque catalog keys and content hashes restrict downloads to scanned fonts. A local process can forge HTTP headers. If the port is occupied, Easel logs an error and its listener stays off. There is no HTTPS listener. Live compatibility remains unverified. Easel uses a Windows Chrome user-agent string because [Linux detection can suppress discovery](https://github.com/Figma-Linux/figma-linux-font-helper).
 * Clipboard and loopback permission prompts are granted automatically only for the www.figma.com HTTPS origin inside that same top-level site. This gives the site clipboard and loopback access. Other permission prompts are denied. Standard paste, uploads and save dialogs depend on Chromium and the desktop. Native clipboard formats, screen sharing, camera and microphone support are absent.
-* Figma web plugins run subject to the site's web restrictions. There is no injected desktop bridge or general-purpose IPC. Desktop-only features including local manifest development plugins, dedicated offline editing, native notifications and automatic updates are absent.
+* Figma web plugins run subject to the site's web restrictions. There is no injected desktop bridge or general-purpose IPC. Dedicated offline editing and automatic updates are absent.
 * User-initiated external HTTP(S) links use xdg-open. Automatic external redirects are blocked. Google accounts and selected authentication popups stay inside CEF to preserve the opener. Google may reject embedded sign-in. Other SSO flows, blank-window redirects and popup-dependent plugins may fail. Single-page navigation can stay in the current tab.
 
 ## 0.2 smoke testing

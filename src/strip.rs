@@ -146,3 +146,85 @@ impl Desktop {
         }
     }
 }
+
+wrap_run_file_dialog_callback! {
+ struct Import{id:u64}
+ impl RunFileDialogCallback{
+ fn on_file_dialog_dismissed(&self,paths:Option<&mut CefStringList>){
+ if let Some(path)=paths.and_then(|p|p.clone().into_iter().next()){
+ targeted(self.id,Action::ImportPlugin(PathBuf::from(path)));
+ }
+ }
+ }
+}
+impl Desktop {
+    pub fn plugins(&self, cmd: &str, id: u64, index: i32, path: Option<PathBuf>) {
+        use easel::plugins;
+        let file = profile().join("plugins.json");
+        let Some(bar) = self.bar.browser() else {
+            return;
+        };
+        if cmd == "import" {
+            if let Some(host) = bar.host() {
+                let mut filters = CefStringList::new();
+                filters.append(".json");
+                host.run_file_dialog(
+                    FileDialogMode::OPEN,
+                    Some(&"Import trusted plugin — select manifest.json".into()),
+                    None,
+                    Some(&mut filters),
+                    Some(&mut Import::new(self.id)),
+                );
+            }
+            return;
+        }
+        let mut options = Vec::new();
+        let result = (|| -> Result<&str, String> {
+            let update = if path.is_some() || cmd == "remove" {
+                plugins::update(&file, path, id)
+            } else {
+                Ok(())
+            };
+            let entries = plugins::load(&file)?;
+            for e in &entries {
+                if e.commands.is_empty() {
+                    options.push((e.id, 0, e.name.clone()))
+                }
+                for (i, (name, _)) in e.commands.iter().enumerate() {
+                    options.push((e.id, i, format!("{} › {}", e.name, name)))
+                }
+            }
+            update?;
+            if cmd == "run" {
+                let active = self.state.tabs[self.state.active].id;
+                let frame = self
+                    .live
+                    .get(&active)
+                    .and_then(|l| l.view.browser())
+                    .and_then(|b| b.main_frame())
+                    .ok_or("No active page")?;
+                let url = CefString::from(&frame.url()).to_string();
+                if !url.starts_with("https://www.figma.com/") || !is_file(&url) {
+                    return Err("Open an editable Figma file first".into());
+                }
+                let js = entries
+                    .iter()
+                    .find(|e| e.id == id)
+                    .ok_or("Select a plugin")?
+                    .script(index as usize)?;
+                frame.execute_java_script(Some(&js.as_str().into()), None, 1);
+                return Ok("Requested in active file");
+            }
+            Ok("Only import trusted code. Plugins have page access.")
+        })();
+        if let Some(f) = bar.main_frame() {
+            let status = result.map(str::to_owned).unwrap_or_else(|e| e);
+            let js = format!(
+                "window.pluginList?.({},{})",
+                serde_json::json!(options),
+                serde_json::json!(status)
+            );
+            f.execute_java_script(Some(&js.as_str().into()), None, 1)
+        }
+    }
+}

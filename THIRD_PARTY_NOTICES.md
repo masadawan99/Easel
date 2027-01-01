@@ -1,4 +1,4 @@
-File recovery, unload checks and viewport persistence (adapted JavaScript)
+File recovery, unload checks, viewport persistence, development plugin manifest and runner, and bell feed (adapted Rust and JavaScript)
 
 MIT License
 

@@ -24,11 +24,24 @@ span {flex:auto;white-space:nowrap;overflow:hidden;mask-image:linear-gradient(to
 #space {flex:1;min-width:30px;height:100%}
 .control {height:100%;width:42px;border-radius:0;font-size:15px}
 #quit:hover {background:#c42b1c}
+
+#plugins,#manager button {font-size:12px;width:auto;padding:0 10px}
+#manager {display:none;align-items:center;min-width:0;app-region:no-drag}
+#manager select {color-scheme:dark;max-width:30vw;min-width:80px}
+#manager output {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ffc887}
+.managing :is(#tabs,#plus,#home){display:none}
+.managing #manager{display:flex}
+button:disabled{opacity:.45}
 </style>
 <button id="home" title="Home">⌂</button>
 <div id="tabs"></div>
 <button id="plus" title="New tab (Ctrl+T)">+</button>
+<div id="manager">
+<button id="import">Import manifest…</button><select aria-label="Development plugins"></select>
+<button id="run" disabled>Run</button><button id="remove" disabled>Remove</button><output></output>
+</div>
 <div id="space"></div>
+<button id="plugins" title="Development plugins">Plugins</button>
 <button class="control" id="min" title="Minimise">−</button>
 <button class="control" id="max" title="Maximise or restore">□</button>
 <button class="control" id="quit" title="Close window">×</button>
@@ -38,6 +51,24 @@ const row = document.querySelector("#tabs");
 for (const button of document.querySelectorAll("body > button"))
   button.onclick = () => send(button.id);
 document.querySelector("#space").ondblclick = () => send("max");
+const manager=document.querySelector("#manager"), picker=manager.querySelector("select");
+const toggle=document.querySelector("#plugins");
+toggle.onclick=()=>{
+ const open=document.body.classList.toggle("managing");
+ toggle.textContent=open?"Done":"Plugins";
+ if(open)send("plugins");
+};
+window.pluginList=(entries,status)=>{
+ const previous=picker.value;
+ picker.replaceChildren(...entries.map(([id,index,name])=>new Option(name,JSON.stringify([id,index]))));
+ if([...picker.options].some(o=>o.value===previous))picker.value=previous;
+ if(!entries.length)picker.add(new Option("No plugins"));
+ for(const b of manager.querySelectorAll("#run,#remove"))b.disabled=!entries.length;
+ const note=manager.querySelector("output");
+ note.textContent=note.title=status;
+};
+manager.querySelector("#import").onclick=()=>send("import");
+for(const b of manager.querySelectorAll("#run,#remove"))b.onclick=()=>send(b.id,...JSON.parse(picker.value));
 const products = {
   design:["◆","#71baff"],file:["◆","#71baff"],board:["✳","#c799ff"],
   slides:["▤","#ffac64"],make:["✦","#ff98cf"],site:["◎","#77decb"],

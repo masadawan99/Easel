@@ -33,6 +33,7 @@ fn dispatch_in(store: &RefCell<BTreeMap<u64, Desktop>>, key: u64, action: Action
     use Action::*;
     let mut ui = store.borrow_mut();
     if matches!(action, Sweep) {
+        notifications::poll(&ui);
         idle::sweep(&mut ui);
         schedule(Sweep, 30000);
         return;
@@ -53,7 +54,9 @@ fn dispatch_in(store: &RefCell<BTreeMap<u64, Desktop>>, key: u64, action: Action
     let active = d.state.tabs[d.state.active].id;
     let mut transfer = None;
     match action {
+        ImportPlugin(path)=>{d.plugins("added",0,0,Some(path));return;}
         Strip(cmd, id, x, y) => match cmd.as_str() {
+            "plugins"|"import"|"run"|"remove"=>{d.plugins(&cmd,id,x,None);return;}
             "ready" => {
                 d.redraw();
                 return;
