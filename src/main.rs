@@ -160,6 +160,33 @@ fn zoom() -> f64 {
     scale().ln() / 1.2_f64.ln()
 }
 
+// GNOME groups a window under easel.desktop by its Wayland app_id or X11 WM_CLASS.
+// This must be a static, borrowed CEF string: cef-rs (158.1.1) writes owned
+// strings back to CEF as empty ones, which left both identifiers blank.
+static APP_ID: [u16; 5] = [b'e' as u16, b'a' as u16, b's' as u16, b'e' as u16, b'l' as u16];
+fn app_id() -> CefString {
+    let raw = sys::_cef_string_utf16_t {
+        str_: APP_ID.as_ptr().cast_mut().cast(),
+        length: APP_ID.len(),
+        dtor: None,
+    };
+    CefString::from(std::ptr::from_ref(&raw))
+}
+fn identify(props: Option<&mut LinuxWindowProperties>) -> i32 {
+    let Some(p) = props else { return 0 };
+    p.wayland_app_id = app_id();
+    p.wm_class_class = app_id();
+    p.wm_class_name = app_id();
+    1
+}
+fn set_icon(win: &Window) {
+    if let Some(mut icon) = image_create() {
+        icon.add_png(1., Some(include_bytes!("../packaging/easel-64.png")));
+        win.set_window_icon(Some(&mut icon));
+        win.set_window_app_icon(Some(&mut icon));
+    }
+}
+
 // Window ids are disjoint from tab ids. CEF callbacks follow the tab after a move.
 const WINDOW: u64 = 1 << 63;
 fn create(state: Session, live: Option<Live>) {
@@ -204,24 +231,15 @@ wrap_window_delegate! {
             post(self.id,Action::Bounds,250);
         }
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
-        // GNOME matches the dock icon to easel.desktop by this id.
         fn linux_window_properties(&self, _win: Option<&mut Window>, props: Option<&mut LinuxWindowProperties>) -> i32 {
-            let Some(p) = props else { return 0 };
-            p.wayland_app_id = "easel".into();
-            p.wm_class_class = "easel".into();
-            p.wm_class_name = "easel".into();
-            1
+            identify(props)
         }
         fn on_window_created(&self, win: Option<&mut Window>) {
             let Some(win) = win else { return };
             let layout = win.set_to_box_layout(Some(&BoxLayoutSettings {
                 horizontal:0, cross_axis_alignment:AxisAlignment::STRETCH, ..Default::default()
             })).unwrap();
-            if let Some(mut icon)=image_create(){
-                icon.add_png(1.,Some(include_bytes!("../packaging/easel-64.png")));
-                win.set_window_icon(Some(&mut icon));
-                win.set_window_app_icon(Some(&mut icon));
-            }
+            set_icon(win);
             let bar=strip::make(self.id);
             win.add_child_view(Some(&mut View::from(&bar)));
             let (state,live)=PENDING.with(|p|p.take().unwrap());
@@ -284,7 +302,38 @@ wrap_browser_view_delegate! {
     struct Content { id:u64 }
     impl ViewDelegate {}
     impl BrowserViewDelegate {
+        // CEF's default popup window has no application id, so sign-in popups
+        // would get their own generic dock icon. Give them a window of ours.
+        fn on_popup_browser_view_created(&self, _view: Option<&mut BrowserView>, popup: Option<&mut BrowserView>, devtools: i32) -> i32 {
+            let Some(popup) = popup else { return 0 };
+            if devtools != 0 { return 0 }
+            window_create_top_level(Some(&mut Popup::new(popup.clone())));
+            1
+        }
         fn browser_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
+    }
+}
+
+wrap_window_delegate! {
+    struct Popup { view: BrowserView }
+    impl ViewDelegate {
+        fn preferred_size(&self,_v:Option<&mut View>)->Size{Size{width:520,height:680}}
+    }
+    impl PanelDelegate {}
+    impl WindowDelegate {
+        fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
+        fn linux_window_properties(&self, _win: Option<&mut Window>, props: Option<&mut LinuxWindowProperties>) -> i32 {
+            identify(props)
+        }
+        fn on_window_created(&self, win: Option<&mut Window>) {
+            let Some(win) = win else { return };
+            set_icon(win);
+            win.add_child_view(Some(&mut View::from(&self.view)));
+            win.show();
+        }
+        fn can_close(&self, _win: Option<&mut Window>) -> i32 {
+            self.view.browser().and_then(|b| b.host()).map_or(1, |h| h.try_close_browser())
+        }
     }
 }
 
@@ -430,9 +479,11 @@ wrap_request_handler! {
 wrap_display_handler! {
     struct Display { id:u64 }
     impl DisplayHandler {
-        fn on_title_change(&self, _b:Option<&mut Browser>, title:Option<&CefString>) {
+        fn on_title_change(&self, b:Option<&mut Browser>, title:Option<&CefString>) {
             if self.id!=0 {
                 if let Some(s) = title { targeted(self.id,Action::Title(s.to_string())); }
+            } else if let Some(win) = b.and_then(|b| browser_view_get_for_browser(Some(b))).and_then(|v| v.window()) {
+                win.set_title(title);
             }
         }
         fn on_address_change(&self, _b:Option<&mut Browser>, frame:Option<&mut Frame>, url:Option<&CefString>) {
@@ -507,6 +558,23 @@ wrap_permission_handler! {
                 return 1
             }
             0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_identity_survives_the_write_back_to_cef() {
+        let mut props = LinuxWindowProperties::default();
+        assert_eq!(identify(Some(&mut props)), 1);
+        let raw: sys::_cef_linux_window_properties_t = props.into();
+        for s in [raw.wayland_app_id, raw.wm_class_class, raw.wm_class_name] {
+            assert_eq!(s.length, APP_ID.len());
+            let text = unsafe { std::slice::from_raw_parts(s.str_.cast::<u16>(), s.length) };
+            assert_eq!(String::from_utf16_lossy(text), "easel");
         }
     }
 }

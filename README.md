@@ -25,7 +25,7 @@ dpkg-deb -I easel_*.deb
 dpkg-deb -c easel_*.deb
 ```
 
-The first command exercises routing, session transitions, fonts, plugin manifests and notification filtering without Chromium. DejaVu Sans enables the positive font test. The second checks Rust types without linking. The package build uses thin LTO, one codegen unit and stripped symbols. The script expects the default Cargo build directory and writes `easel_0.2.0_amd64.deb` here. It uses t64 library names with older alternatives where appropriate. Verify dependencies on a clean target and check `ldd /opt/easel/libcef.so` for missing libraries.
+The first command exercises routing, session transitions, fonts, plugin manifests and notification filtering without Chromium. DejaVu Sans enables the positive font test. The second checks Rust types without linking. The package build uses thin LTO, one codegen unit and stripped symbols. The script expects the default Cargo build directory and writes `easel_0.2.1_amd64.deb` here. It uses t64 library names with older alternatives where appropriate. Verify dependencies on a clean target and check `ldd /opt/easel/libcef.so` for missing libraries.
 
 The executable uses an origin-relative library search path. The package includes a per-executable AppArmor user namespace allowance for Ubuntu. The profile otherwise runs unconfined. Chromium's sandbox stays enabled. When supplied by CEF, the Linux sandbox helper is installed root-owned with mode 4755. **Only package trusted CEF artifacts.** Without the helper the kernel must permit unprivileged user namespaces. Keep the sandbox enabled when diagnosing launch failures. Easel configures no remote debugging port.
 
@@ -96,3 +96,14 @@ On Debian 13 (Intel HD 4000, headless Wayland): start, hardware WebGL, the Figma
 ## Uninstall
 
 Run `sudo apt purge easel`. This leaves your login, cache and tabs in `~/.local/share/easel`. After closing Easel, delete that directory manually only if you want to erase the profile.
+
+## Dock icon and window identity
+
+GNOME groups a running window under `easel.desktop` by its Wayland `app_id` or X11 `WM_CLASS`; both must be `easel`.
+
+Up to 0.2.0 both were blank, so the dock showed a generic gear. Easel did implement CEF's `get_linux_window_properties`, but the Rust binding (`cef` 158.1.1, also the upstream `dev` branch on 2027-01-01) converts *owned* `CefString` values to empty strings when it writes an output structure back to CEF (`WrapParamRef::drop`). Only borrowed strings survive, so `app_id()` in `src/main.rs` returns a borrowed, static one. Sign-in popups used CEF's default window, which sets no identity; Easel now creates their window itself.
+
+`cargo test` covers the write-back. To check at runtime:
+
+* Wayland: `WAYLAND_DEBUG=client easel 2>&1 | grep set_app_id` (quit any running Easel first) must show `"easel"`.
+* X11 or XWayland: `xprop WM_CLASS`, then click the window: `"easel", "easel"`.
