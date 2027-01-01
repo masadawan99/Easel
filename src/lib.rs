@@ -62,6 +62,8 @@ pub fn is_file(url: &str) -> bool {
 pub struct Tab {
     pub url: String,
     pub title: String,
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(skip)]
     pub id: u64,
     #[serde(skip)]
@@ -70,6 +72,10 @@ pub struct Tab {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub size: Option<[i32; 2]>,
+    #[serde(default)]
+    pub maximized: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
     #[serde(skip)]
@@ -95,7 +101,9 @@ impl Session {
             title: "Home".into(),
             id: self.next,
             hidden: None,
+            pinned: false,
         };
+        let at = at.max(self.pins());
         self.tabs.insert(at, home);
         if self.active >= at {
             self.active += 1;
@@ -103,10 +111,35 @@ impl Session {
     }
 
     pub fn load(path: &Path) -> Self {
-        let mut s: Self = fs::read(path)
+        Self::windows(path).remove(0)
+    }
+    pub fn windows(path: &Path) -> Vec<Self> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Multi(Vec<Session>),
+            Legacy(Session),
+        }
+        let mut windows = match fs::read(path)
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default();
+        {
+            Some(Saved::Multi(v)) if !v.is_empty() => v,
+            Some(Saved::Legacy(s)) => vec![s],
+            _ => vec![Self::default()],
+        };
+        for (i, s) in windows.iter_mut().enumerate() {
+            s.namespace(i as u64);
+            s.restore();
+        }
+        windows
+    }
+    // Reserve a separate range per window. A transferred tab keeps its id.
+    pub fn namespace(&mut self, window: u64) {
+        self.next = window << 32;
+    }
+    fn restore(&mut self) {
+        let s = self;
         // Dropping a diagnostic or invalid entry before the selected tab must
         // preserve the selected document, even with a corrupt saved index.
         let original = s.active;
@@ -128,7 +161,11 @@ impl Session {
             s.open(HOME.into());
         }
         s.active = s.active.min(s.tabs.len() - 1);
-        s
+    }
+    pub fn save_windows(path: &Path, windows: &[&Self]) -> std::io::Result<()> {
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(windows)?)?;
+        fs::rename(tmp, path)
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("tmp");
@@ -147,6 +184,7 @@ impl Session {
             title: title.into(),
             url,
             hidden: None,
+            pinned: false,
         });
         self.select(self.tabs.len() - 1);
     }
@@ -154,26 +192,79 @@ impl Session {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs[self.active].hidden = Some(Instant::now());
+        if index != self.active {
+            self.tabs[self.active].hidden = Some(Instant::now());
+        }
         self.active = index;
         self.tabs[index].hidden = None;
     }
     pub fn shift(&mut self, delta: isize, reorder: bool) {
         let dest = (self.active as isize + delta).rem_euclid(self.tabs.len() as isize) as usize;
         if reorder {
-            self.tabs.swap(self.active, dest);
-            self.active = dest;
+            self.reorder(self.active, dest);
         } else {
             self.select(dest);
         }
     }
-    pub fn close(&mut self) {
-        let t = self.tabs.remove(self.active);
+    fn pins(&self) -> usize {
+        self.tabs.iter().take_while(|t| t.pinned).count()
+    }
+
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len()
+            || to >= self.tabs.len()
+            || self.tabs[from].pinned != self.tabs[to].pinned
+        {
+            return;
+        }
+        let active = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| t.id == active).unwrap();
+    }
+    pub fn toggle_pin(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let target = self.pins() - usize::from(tab.pinned);
+        self.reorder(index, target);
+        self.tabs[target].pinned = !self.tabs[target].pinned;
+    }
+    fn take(&mut self, index: usize) -> Tab {
+        let t = self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        if let Some(active) = self.tabs.get_mut(self.active) {
+            active.hidden = None;
+        }
+        t
+    }
+    fn attach(&mut self, mut tab: Tab) {
+        if let Some(active) = self.tabs.get_mut(self.active) {
+            active.hidden = Some(Instant::now());
+        }
+        self.active = if tab.pinned {
+            self.pins()
+        } else {
+            self.tabs.len()
+        };
+        tab.hidden = None;
+        self.tabs.insert(self.active, tab);
+    }
+    pub fn move_to(&mut self, index: usize, other: &mut Self) {
+        other.attach(self.take(index));
+    }
+    pub fn remove(&mut self, index: usize) {
+        let t = self.take(index);
         self.closed.push(t);
         if self.closed.len() > 20 {
             self.closed.remove(0);
         }
-        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+    }
+    pub fn close(&mut self) {
+        self.remove(self.active);
         if self.tabs.is_empty() {
             self.open(HOME.into());
         }
@@ -183,8 +274,7 @@ impl Session {
         if let Some(mut t) = self.closed.pop() {
             self.next += 1;
             t.id = self.next;
-            self.tabs.push(t);
-            self.select(self.tabs.len() - 1);
+            self.attach(t);
         }
     }
 }
@@ -268,4 +358,41 @@ mod home_tests {
         s.keep_home(id, HOME, file);
         assert_eq!(s.tabs.len(), 2);
     }
+}
+
+#[test]
+fn migrate_reorder_pin_and_transfer() {
+    let path = std::env::temp_dir().join(format!("windows-{}.json", std::process::id()));
+    fs::write(
+        &path,
+        r#"{"tabs":[{"url":"https://www.figma.com/design/a","title":"Original"}],"active":0}"#,
+    )
+    .unwrap();
+    let mut a = Session::load(&path);
+    assert!(!a.tabs[0].pinned);
+    a.open(HOME.into());
+    a.open("https://www.figma.com/design/b".into());
+    let id = a.tabs[2].id;
+    a.reorder(2, 1);
+    assert_eq!(a.active, 1);
+    a.toggle_pin(1);
+    a.reorder(0, 2);
+    assert_eq!(a.tabs[0].id, id);
+    let mut b = Session::default();
+    b.namespace(1);
+    b.open(HOME.into());
+    a.move_to(0, &mut b);
+    assert_eq!(b.tabs[b.active].id, id);
+    assert_eq!(a.tabs[a.active].title, "Original");
+    b.size = Some([950, 660]);
+    b.maximized = true;
+    Session::save_windows(&path, &[&a, &b]).unwrap();
+    let mut windows = Session::windows(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[1].size, b.size);
+    assert!(windows[1].maximized && windows[1].tabs[0].pinned);
+    assert_ne!(windows[0].tabs[0].id, windows[1].tabs[0].id);
+    windows[1].toggle_pin(0);
+    assert!(!windows[1].tabs[0].pinned);
 }

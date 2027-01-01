@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Easel</title>
+<style>
+* {box-sizing:border-box;user-select:none}
+body {margin:0;display:flex;align-items:center;height:100vh;background:#191919;color:#ddd;font:12px system-ui;overflow:hidden;app-region:drag}
+button,.tab {app-region:no-drag}
+button {border:0;color:inherit;background:none;font-size:17px;flex:none;width:32px;height:30px;border-radius:6px}
+button:hover,.tab:hover {background:#383838}
+#home {margin:0 4px}
+#tabs {display:flex;min-width:0;align-self:end;touch-action:none}
+.tab {container-type:inline-size;flex:0 1 220px;width:220px;min-width:0;display:flex;align-items:center;overflow:hidden;height:35px;border-radius:9px 9px 0 0;box-shadow:inset -1px 0 #414141;transition:transform .15s ease;background:#232323}
+.tab.active {background:#333;color:white;box-shadow:inset 0 2px #76baff}
+.tab.sleep {color:#999}
+.tab.drag {transition:none;position:relative;z-index:1;opacity:.87}
+i {font: bold 14px system-ui;margin:auto 9px}
+span {flex:auto;white-space:nowrap;overflow:hidden;mask-image:linear-gradient(to left,transparent,black 15px)}
+.tab button {width:20px;height:20px;padding:0;margin-right:7px;font-size:14px}
+.tab button:hover {background:#555}
+@container (width < 78px) { .tab button {display:none} }
+@container (width < 38px) { i {margin:auto} span {display:none} }
+#plus {margin-left:4px}
+#space {flex:1;min-width:30px;height:100%}
+.control {height:100%;width:42px;border-radius:0;font-size:15px}
+#quit:hover {background:#c42b1c}
+</style>
+<button id="home" title="Home">⌂</button>
+<div id="tabs"></div>
+<button id="plus" title="New tab (Ctrl+T)">+</button>
+<div id="space"></div>
+<button class="control" id="min" title="Minimise">−</button>
+<button class="control" id="max" title="Maximise or restore">□</button>
+<button class="control" id="quit" title="Close window">×</button>
+<script>
+const send = (cmd,id=0,x=0,y=0) => console.log("easel:"+JSON.stringify([cmd,id,x,y]));
+const row = document.querySelector("#tabs");
+for (const button of document.querySelectorAll("body > button"))
+  button.onclick = () => send(button.id);
+document.querySelector("#space").ondblclick = () => send("max");
+const products = {
+  design:["◆","#71baff"],file:["◆","#71baff"],board:["✳","#c799ff"],
+  slides:["▤","#ffac64"],make:["✦","#ff98cf"],site:["◎","#77decb"],
+  buzz:["✸","#ffd466"],proto:["▶","#86e589"]
+};
+let drag, latest;
+function render(tabs) {
+  latest = tabs;
+  if (drag) return;
+  row.replaceChildren(...tabs.map(({id,title,active,pinned,sleep,product}) => {
+    const item = document.createElement("div");
+    item.className = "tab"+(active?" active":"")+(sleep?" sleep":"");
+    item.title = title;
+    item.dataset.id = id;
+    item.dataset.pin = pinned;
+    const icon = document.createElement("i");
+    const [glyph,color] = Object.hasOwn(products,product) ? products[product] : ["◫","#aaa"];
+    const emoji = title.match(/^\p{RGI_Emoji}/v)?.[0];
+    icon.textContent = emoji || glyph;
+    icon.style.color = color;
+    const label = document.createElement("span");
+    label.textContent = (pinned?"⚑ ":"") + (emoji?title.slice(emoji.length):title);
+    const close = document.createElement("button");
+    close.textContent = "×";
+    close.title = "Close";
+    close.onclick = () => send("close",id);
+    item.append(icon,label,close);
+    item.onauxclick = e => { if (e.button===1) send("close",id) };
+    item.oncontextmenu = e => {
+      e.preventDefault();
+      send("menu",id,Math.round(e.clientX*devicePixelRatio),Math.round(e.clientY*devicePixelRatio));
+    };
+    item.onpointerdown = e => {
+      if (e.button || e.target===close) return;
+      const from = [...row.children].indexOf(item);
+      drag = {item,id,from,to:from,x:e.clientX,width:item.getBoundingClientRect().width};
+      item.setPointerCapture(e.pointerId);
+      item.classList.add("drag");
+    };
+    return item;
+  }));
+}
+row.onpointermove = e => {
+  if (!drag) return;
+  const {item,from,x,width} = drag;
+  const delta = e.clientX-x;
+  const list = [...row.children];
+  const to = Math.max(0,Math.min(list.length-1,from+Math.round(delta/width)));
+  if (list[to].dataset.pin===item.dataset.pin) drag.to=to;
+  list.forEach((el,i) => {
+    const shift = i>from && i<=drag.to ? -width : i<from && i>=drag.to ? width : 0;
+    el.style.transform = 'translateX('+(el===item?delta:shift)+'px)';
+  });
+};
+row.onpointerup = e => {
+  if (!drag) return;
+  const {from,to,id} = drag;
+  drag = null;
+  render(latest);
+  const out = e.clientY < -20 || e.clientY > innerHeight+20 || e.clientX < -24 || e.clientX > innerWidth+24;
+  send(out?"tear":from===to?"select":"move",id,to);
+};
+row.onlostpointercapture = row.onpointercancel = () => { if (drag) {drag=null; render(latest)} };
+send("ready");
+</script>

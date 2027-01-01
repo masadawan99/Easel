@@ -1,5 +1,9 @@
 use cef::*;
+mod idle;
+mod strip;
 use easel::{fonts, is_file, route, Route, Session, GPU, HOME};
+use idle::Live;
+use std::collections::BTreeMap;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -23,7 +27,7 @@ fn main() {
     let args = args::Args::new();
     let main = args.as_main_args();
     let null = std::ptr::null_mut();
-    let code = execute_process(Some(main), None, null);
+    let code = execute_process(Some(main), Some(&mut EaselApp::new()), null);
     if code >= 0 {
         std::process::exit(code);
     }
@@ -70,6 +74,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Option<String> {
 wrap_app! {
     struct EaselApp;
     impl App {
+        fn render_process_handler(&self)->Option<RenderProcessHandler>{Some(idle::Scripts::new())}
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Startup::new()) }
         fn on_before_command_line_processing(&self, _kind: Option<&CefString>, line: Option<&mut CommandLine>) {
             if let Some(line) = line {
@@ -79,7 +84,10 @@ wrap_app! {
                 }
                 // Graphics defaults are left to Chromium: its OpenGL path is the one
                 // known to work on Intel under Wayland. Forcing Vulkan is not safe there.
-                line.append_switch(Some(&"enable-gpu-rasterization".into()));
+                line.append_switch_with_value(Some(&"disk-cache-size".into()),Some(&"1073741824".into()));
+                for switch in ["disable-sync","disable-default-apps","disable-component-extensions-with-background-pages"] {
+                    line.append_switch(Some(&switch.into()));
+                }
             }
         }
     }
@@ -90,7 +98,10 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             fonts::start(home());
-            window_create_top_level(Some(&mut Shell::new()));
+            let mut states=Session::windows(&session_file());
+            if let Some(url)=launch(std::env::args().skip(1)){states[0].open(url);}
+            for state in states {create(state,None);}
+            save();
             schedule(Action::Sweep, 30000);
         }
         fn on_already_running_app_relaunch(&self, line: Option<&mut CommandLine>, _dir: Option<&CefString>) -> i32 {
@@ -106,9 +117,14 @@ wrap_browser_process_handler! {
 }
 
 thread_local! {
-    static UI: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static UI: RefCell<BTreeMap<u64,Desktop>> = const { RefCell::new(BTreeMap::new()) };
+    static NEXT:Cell<u64>=const{Cell::new(WINDOW)};
+    static FOCUS:Cell<u64>=const{Cell::new(WINDOW)};
+    static PENDING:RefCell<Option<(Session,Option<Live>)>>=const{RefCell::new(None)};
+    static PREFS: Preferences=fs::read(profile().join("settings.json")).ok()
+        .and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();
     static COUNT: Cell<usize> = const { Cell::new(0) };
-    static CLOSING: Cell<bool> = const { Cell::new(false) };
+    static CLOSING:RefCell<HashSet<u64>>=RefCell::new(HashSet::new());
     static POPUPS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
     static EXIT: Cell<bool> = const { Cell::new(false) };
 }
@@ -119,13 +135,72 @@ fn maybe_quit() {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(default)]
+struct Preferences {
+    sleep_minutes: u64,
+    max_loaded_hidden_tabs: Option<usize>,
+    interface_scale: f64,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            sleep_minutes: 30,
+            max_loaded_hidden_tabs: None,
+            interface_scale: 1.,
+        }
+    }
+}
+fn scale() -> f64 {
+    PREFS.with(|p| p.interface_scale.clamp(0.6, 2.))
+}
+fn zoom() -> f64 {
+    scale().ln() / 1.2_f64.ln()
+}
+
+// Window ids are disjoint from tab ids. CEF callbacks follow the tab after a move.
+const WINDOW: u64 = 1 << 63;
+fn create(state: Session, live: Option<Live>) {
+    let id = NEXT.with(|n| n.replace(n.get() + 1));
+    let [width, height] = state.size.unwrap_or([1250, 820]);
+    let max = state.maximized;
+    PENDING.with(|p| p.replace(Some((state, live))));
+    window_create_top_level(Some(&mut Shell::new(id, Size { width, height }, max)));
+}
+fn save() {
+    UI.with(|u| {
+        let ui = u.borrow();
+        let states: Vec<_> = ui
+            .values()
+            .map(|d| &d.state)
+            .filter(|s| !s.tabs.is_empty())
+            .collect();
+        if !ui.is_empty() {
+            if let Err(e) = Session::save_windows(&session_file(), &states) {
+                eprintln!("Cannot save tabs: {e}");
+            }
+        }
+    })
+}
 wrap_window_delegate! {
-    struct Shell {}
+    struct Shell {id:u64,size:Size,max:bool}
     impl ViewDelegate {
-        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width:1250,height:820 } }
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size { self.size.clone() }
+        fn minimum_size(&self,_v:Option<&mut View>)->Size {Size{width:580,height:280}}
     }
     impl PanelDelegate {}
     impl WindowDelegate {
+        fn is_frameless(&self,_w:Option<&mut Window>)->i32{1}
+        fn can_resize(&self,_w:Option<&mut Window>)->i32{1}
+        fn can_maximize(&self,_w:Option<&mut Window>)->i32{1}
+        fn can_minimize(&self,_w:Option<&mut Window>)->i32{1}
+        fn initial_show_state(&self,_w:Option<&mut Window>)->ShowState{if self.max {ShowState::MAXIMIZED}else{ShowState::NORMAL}}
+        fn on_window_activation_changed(&self,_w:Option<&mut Window>,active:i32){
+            if active!=0 {FOCUS.with(|f|f.set(self.id));}
+        }
+        fn on_window_bounds_changed(&self,_w:Option<&mut Window>,_r:Option<&Rect>){
+            post(self.id,Action::Bounds,250);
+        }
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         // GNOME matches the dock icon to easel.desktop by this id.
         fn linux_window_properties(&self, _win: Option<&mut Window>, props: Option<&mut LinuxWindowProperties>) -> i32 {
@@ -140,30 +215,39 @@ wrap_window_delegate! {
             let layout = win.set_to_box_layout(Some(&BoxLayoutSettings {
                 horizontal:0, cross_axis_alignment:AxisAlignment::STRETCH, ..Default::default()
             })).unwrap();
-            let bar = panel_create(None).unwrap();
-            bar.set_to_box_layout(Some(&BoxLayoutSettings {
-                horizontal:1, minimum_cross_axis_size:38, between_child_spacing:3,
-                inside_border_horizontal_spacing:6, cross_axis_alignment:AxisAlignment::CENTER,
-                ..Default::default()
-            }));
+            if let Some(mut icon)=image_create(){
+                icon.add_png(1.,Some(include_bytes!("../packaging/easel-64.png")));
+                win.set_window_icon(Some(&mut icon));
+                win.set_window_app_icon(Some(&mut icon));
+            }
+            let bar=strip::make(self.id);
             win.add_child_view(Some(&mut View::from(&bar)));
-            let mut state = Session::load(&session_file());
-            if let Some(url) = launch(std::env::args().skip(1)) { state.open(url); }
-            let mut desk = Desktop { win:win.clone(), layout, bar, state, live:HashMap::new(), dropping:HashSet::new() };
+            let (state,live)=PENDING.with(|p|p.take().unwrap());
+            let mut desk=Desktop{id:self.id,win:win.clone(),layout,bar,state,live:HashMap::new()};
+            if let Some(l)=live{desk.attach(l);}
             desk.show();
-            UI.with(|u| *u.borrow_mut() = Some(desk));
+            UI.with(|u|u.borrow_mut().insert(self.id,desk));
             win.show();
         }
-        fn can_close(&self, _win: Option<&mut Window>) -> i32 {
-            CLOSING.with(|v| v.set(true));
-            let hosts = UI.with(|u| u.try_borrow().ok().and_then(|d| d.as_ref().map(|d|
-                d.live.values().filter_map(|v| v.browser()?.host()).collect::<Vec<_>>())));
-            hosts.map_or(1, |v| // Ask every tab, not only up to the first one that needs time.
-                v.iter().fold(true, |ok, h| (h.is_ready_to_be_closed()!=0 || h.try_close_browser()!=0) && ok) as i32)
+        fn can_close(&self,_win:Option<&mut Window>)->i32{
+            let hosts=UI.with(|u|u.borrow_mut().get_mut(&self.id).map(|d|{
+                d.live.iter_mut().filter_map(|(&id,l)|{
+                    l.wake();
+                    Some((id,l.host()?))
+                }).collect::<Vec<_>>()
+            })).unwrap_or_default();
+            CLOSING.with(|c|c.borrow_mut().extend(hosts.iter().map(|(id,_)|*id)));
+            hosts.iter().fold(true,|ok,(_,h)|(h.is_ready_to_be_closed()!=0||h.try_close_browser()!=0)&&ok) as i32
         }
         fn on_window_destroyed(&self, _win: Option<&mut Window>) {
+            let empty=UI.with(|u|{
+                let mut ui=u.borrow_mut();
+                ui.remove(&self.id);
+                if let Some(id)=ui.keys().next(){FOCUS.with(|f|if f.get()==self.id{f.set(*id)});}
+                ui.is_empty()
+            });
+            if !empty{return}
             EXIT.with(|v| v.set(true));
-            UI.with(|u| { u.borrow_mut().take(); });
             let popups = POPUPS.with(|p| p.take());
             for b in popups { if let Some(h) = b.host() { h.close_browser(1); } }
             maybe_quit();
@@ -178,9 +262,13 @@ enum Action {
     Shift(isize, bool),
     Close,
     Reopen,
-    Remove(u64),
-    Title(u64, String),
-    Address(u64, String),
+    Remove,
+    Title(String),
+    Address(String),
+    Bounds,
+    Strip(String, u64, i32, i32),
+    Menu(i32),
+    Probe(i32, bool),
     Sweep,
     Raise,
     Full(Option<bool>),
@@ -188,220 +276,7 @@ enum Action {
     Reload,
 }
 
-wrap_task! {
-    struct Event { action: Action }
-    impl Task {
-        fn execute(&self) {
-            UI.with(|u| {
-                if let Some(d) = u.borrow_mut().as_mut() { d.handle(self.action.clone()); }
-            });
-        }
-    }
-}
-fn schedule(action: Action, delay: i64) {
-    post_delayed_task(ThreadId::UI, Some(&mut Event::new(action)), delay);
-}
-fn send(action: Action) {
-    schedule(action, 0);
-}
-
-wrap_button_delegate! {
-    struct Click { action: Action }
-    impl ViewDelegate {}
-    impl ButtonDelegate {
-        fn on_button_pressed(&self, _button: Option<&mut Button>) { send(self.action.clone()); }
-    }
-}
-
-struct Desktop {
-    win: Window,
-    layout: BoxLayout,
-    bar: Panel,
-    state: Session,
-    live: HashMap<u64, BrowserView>,
-    dropping: HashSet<u64>,
-}
-
-fn memory_low() -> bool {
-    let info = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    info.lines()
-        .find_map(|l| {
-            l.strip_prefix("MemAvailable:")?
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .is_some_and(|kb| kb < 1500 * 1024)
-}
-
-impl Desktop {
-    fn button(&self, label: &str, action: Action, active: bool) {
-        let b = label_button_create(Some(&mut Click::new(action)), Some(&label.into())).unwrap();
-        b.set_focusable(0);
-        b.set_minimum_size(Some(&Size {
-            width: 36,
-            height: 30,
-        }));
-        b.set_enabled_text_colors(if active { 0xff0b57d0 } else { 0xff303030 });
-        self.bar.add_child_view(Some(&mut View::from(&b)));
-    }
-    fn redraw(&self) {
-        let s = &self.state;
-        self.bar.remove_all_child_views();
-        self.button(" + ", Action::Open(HOME.into()), false);
-        self.button(" × ", Action::Close, false);
-        self.button(" ‹ ", Action::Shift(-1, false), false);
-        self.button(" › ", Action::Shift(1, false), false);
-        let start = s
-            .active
-            .saturating_sub(3)
-            .min(s.tabs.len().saturating_sub(7));
-        for (i, t) in s.tabs.iter().enumerate().skip(start).take(7) {
-            let text: String = t.title.chars().take(14).collect();
-            self.button(
-                &format!(" {}{}  {} ", if s.active == i { "● " } else { "" }, i + 1, text),
-                Action::Pick(i),
-                s.active == i,
-            );
-        }
-        self.win.set_title(Some(&CefString::from(
-            format!("{} — Easel", s.tabs[s.active].title).as_str(),
-        )));
-        self.win.layout();
-        if let Err(e) = s.save(&session_file()) {
-            eprintln!("Cannot save tabs: {e}");
-        }
-    }
-    fn show(&mut self) {
-        let t = &self.state.tabs[self.state.active];
-        self.dropping.remove(&t.id);
-        for (&id, v) in &self.live {
-            v.set_visible((id == t.id) as i32);
-        }
-        if !self.live.contains_key(&t.id) {
-            let v = browser_view_create(
-                Some(&mut Page::new(t.id)),
-                Some(&CefString::from(t.url.as_str())),
-                Some(&BrowserSettings::default()),
-                None,
-                None,
-                Some(&mut Content::new(t.id)),
-            )
-            .unwrap();
-            let mut child = View::from(&v);
-            self.win.add_child_view(Some(&mut child));
-            self.layout.set_flex_for_view(Some(&mut child), 1);
-            self.live.insert(t.id, v);
-        }
-        self.live[&t.id].request_focus();
-        self.redraw();
-    }
-    fn handle(&mut self, action: Action) {
-        use Action::*;
-        let id = self.state.tabs[self.state.active].id;
-        let browser = self.live.get(&id).and_then(|v| v.browser());
-        // Using tabs again means a window close was cancelled at a "leave page?" prompt.
-        if matches!(action, Open(_) | Pick(_) | Shift(..) | Reopen | Reload | Raise) {
-            CLOSING.with(|v| v.set(false));
-        }
-        match action {
-            Open(url) => self.state.open(url),
-            Pick(i) => self.state.select(i.min(self.state.tabs.len() - 1)),
-            Shift(by, reorder) => self.state.shift(by, reorder),
-            Reopen => self.state.reopen(),
-            Close => {
-                CLOSING.with(|v| v.set(false));
-                self.dropping.remove(&id);
-                if let Some(h) = browser.and_then(|b| b.host()) {
-                    h.close_browser(0);
-                }
-                return;
-            }
-            Remove(key) => {
-                if let Some(v) = self.live.remove(&key) {
-                    self.win.remove_child_view(Some(&mut View::from(&v)));
-                } else {
-                    return;
-                }
-                if !self.dropping.remove(&key) {
-                    if let Some(index) = self.state.tabs.iter().position(|t| t.id == key) {
-                        self.state.select(index);
-                        self.state.close();
-                        if key != id {
-                            if let Some(i) = self.state.tabs.iter().position(|t| t.id == id) {
-                                self.state.select(i);
-                            }
-                        }
-                    }
-                }
-            }
-            Title(key, title) => {
-                if let Some(t) = self.state.tabs.iter_mut().find(|t| t.id == key) {
-                    t.title = title.chars().take(160).collect();
-                    self.redraw();
-                }
-                return;
-            }
-            Address(key, url) => {
-                if let Some(t) = self.state.tabs.iter_mut().find(|t| t.id == key) {
-                    let from = std::mem::replace(&mut t.url, url);
-                    let to = t.url.clone();
-                    self.state.keep_home(key, &from, &to);
-                    self.redraw();
-                }
-                return;
-            }
-            Sweep => {
-                let limit = if memory_low() { 120 } else { 1200 };
-                for t in &self.state.tabs {
-                    if !CLOSING.with(Cell::get)
-                        && t.hidden.is_some_and(|at| at.elapsed().as_secs() >= limit)
-                    {
-                        if let Some(h) = self.live.get(&t.id).and_then(|v| v.browser()?.host()) {
-                            // Do not repeat a dismissed before-unload prompt every sweep.
-                            if self.dropping.insert(t.id) {
-                                h.close_browser(0);
-                            }
-                        }
-                    }
-                }
-                schedule(Sweep, 30000);
-                return;
-            }
-            Raise => {
-                self.win.show();
-                self.win.activate();
-                return;
-            }
-            Full(value) => {
-                let full = value.unwrap_or_else(|| self.win.is_fullscreen() == 0);
-                self.bar.set_visible((!full) as i32);
-                self.win.set_fullscreen(full as i32);
-                self.win.layout();
-                return;
-            }
-            Reload => {
-                if let Some(b) = browser {
-                    b.reload();
-                }
-                return;
-            }
-            Zoom(by) => {
-                if let Some(h) = browser.and_then(|b| b.host()) {
-                    h.set_zoom_level(if by == 0 {
-                        0.
-                    } else {
-                        (h.zoom_level() + by as f64 * 0.5).clamp(-5., 5.)
-                    });
-                }
-                return;
-            }
-        }
-        self.show();
-    }
-}
-
+include!("desktop.rs");
 wrap_browser_view_delegate! {
     struct Content { id:u64 }
     impl ViewDelegate {}
@@ -410,9 +285,23 @@ wrap_browser_view_delegate! {
     }
 }
 
+// A navigation replaces the initial about:blank zoom. Apply preferences once
+// the main document has committed, leaving in-page zoom shortcuts available.
+wrap_load_handler! {
+    struct Scale;
+    impl LoadHandler {
+        fn on_load_end(&self,b:Option<&mut Browser>,frame:Option<&mut Frame>,_status:i32){
+            if frame.is_some_and(|f|f.is_main()!=0) {
+                if let Some(h)=b.and_then(|b|b.host()){h.set_zoom_level(zoom());}
+            }
+        }
+    }
+}
+
 wrap_client! {
     struct Page { id:u64 }
     impl Client {
+        fn load_handler(&self)->Option<LoadHandler>{Some(Scale::new())}
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifetime::new(self.id)) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(Navigation::new(self.id)) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(Keys::new(self.id)) }
@@ -426,6 +315,9 @@ fn external(url: &str, gesture: i32) {
     if gesture == 0 || !matches!(route(url), Route::Web | Route::Auth) {
         return;
     }
+    open_external(url);
+}
+fn open_external(url: &str) {
     if let Ok(mut child) = Command::new("xdg-open").arg(url.trim()).spawn() {
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -433,9 +325,9 @@ fn external(url: &str, gesture: i32) {
     }
 }
 
-fn new_target(url: &str, gesture: i32) {
+fn new_target(id: u64, url: &str, gesture: i32) {
     match route(url) {
-        Route::Tab(s) => send(Action::Open(s)),
+        Route::Tab(s) => targeted(id, Action::Open(s)),
         Route::Web | Route::Auth => external(url, gesture),
         Route::Block => {}
     }
@@ -465,18 +357,19 @@ wrap_life_span_handler! {
             _settings:Option<&mut BrowserSettings>, _extra:Option<&mut Option<DictionaryValue>>,
             _no_js:Option<&mut i32>) -> i32 {
             let url = target.map(ToString::to_string).unwrap_or_default();
+            if self.id>=WINDOW {return 1}
             if auth_target(&url) || url.is_empty() || url=="about:blank" || url.starts_with("blob:https://www.figma.com/") {
                 if let Some(client) = client {
                     *client = Some(Page::new(0));
                     return 0
                 }
             }
-            new_target(&url,gesture);
+            new_target(self.id,&url,gesture);
             1
         }
         fn do_close(&self, _browser:Option<&mut Browser>) -> i32 {
-            if self.id==0 || CLOSING.with(Cell::get) { return 0 }
-            send(Action::Remove(self.id));
+            if self.id==0 || self.id>=WINDOW || CLOSING.with(|c|c.borrow().contains(&self.id)) { return 0 }
+            targeted(self.id,Action::Remove);
             1
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
@@ -485,6 +378,7 @@ wrap_life_span_handler! {
                     POPUPS.with(|p| p.borrow_mut().retain(|x| x.identifier()!=b.identifier()));
                 }
             }
+            CLOSING.with(|c|c.borrow_mut().remove(&self.id));
             COUNT.with(|c| c.set(c.get().saturating_sub(1)));
             maybe_quit();
         }
@@ -498,7 +392,7 @@ wrap_request_handler! {
             _disposition:WindowOpenDisposition, gesture:i32) -> i32 {
             let url = target.map(ToString::to_string).unwrap_or_default();
             if auth_target(&url) { return 0 }
-            new_target(&url,gesture);
+            new_target(self.id,&url,gesture);
             1
         }
         fn on_before_browse(&self, _b:Option<&mut Browser>, frame:Option<&mut Frame>, request:Option<&mut Request>,
@@ -511,12 +405,12 @@ wrap_request_handler! {
             if url==GPU || url=="about:blank" || url.starts_with("blob:https://www.figma.com/") { return 0 }
             match route(&url) {
                 Route::Tab(s) => {
-                    if url.starts_with("figma://") { send(Action::Open(s)); return 1 }
+                    if url.starts_with("figma://") { targeted(self.id,Action::Open(s)); return 1 }
                     if self.id!=0 && gesture!=0 && redirect==0 && is_file(&url) {
                         let current = CefString::from(&frame.url()).to_string();
                         if !current.is_empty() && current.split('#').next()!=url.split('#').next()
                             && CefString::from(&request.method()).to_string()=="GET" {
-                            send(Action::Open(s));
+                            targeted(self.id,Action::Open(s));
                             return 1
                         }
                     }
@@ -535,18 +429,18 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_title_change(&self, _b:Option<&mut Browser>, title:Option<&CefString>) {
             if self.id!=0 {
-                if let Some(s) = title { send(Action::Title(self.id,s.to_string())); }
+                if let Some(s) = title { targeted(self.id,Action::Title(s.to_string())); }
             }
         }
         fn on_address_change(&self, _b:Option<&mut Browser>, frame:Option<&mut Frame>, url:Option<&CefString>) {
             if self.id!=0 && frame.is_some_and(|f| f.is_main()!=0) {
                 if let Some(Route::Tab(s)) = url.map(|u|route(&u.to_string())) {
-                    send(Action::Address(self.id,s));
+                    targeted(self.id,Action::Address(s));
                 }
             }
         }
         fn on_fullscreen_mode_change(&self, _b:Option<&mut Browser>, full:i32) {
-            if self.id!=0 { send(Action::Full(Some(full!=0))); }
+            if self.id!=0 { targeted(self.id,Action::Full(Some(full!=0))); }
         }
     }
 }
@@ -577,7 +471,7 @@ wrap_keyboard_handler! {
                 48 => Zoom(0),
                 _ => return 0
             };
-            send(action);
+            targeted(self.id,action);
             1
         }
     }

@@ -37,6 +37,10 @@ if [[ ! -f $app/chrome-sandbox ]]; then echo 'No setuid helper supplied by CEF. 
 ln -s /opt/easel/easel "$stage/usr/bin/easel"
 install -Dm644 packaging/easel.desktop "$stage/usr/share/applications/easel.desktop"
 install -Dm644 packaging/easel.svg "$stage/usr/share/icons/hicolor/scalable/apps/easel.svg"
+for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "packaging/easel-$size.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/easel.png"
+done
+install -Dm644 THIRD_PARTY_NOTICES.md "$stage/usr/share/doc/easel/THIRD_PARTY_NOTICES.md"
 install -Dm644 packaging/easel.apparmor "$stage/etc/apparmor.d/easel"
 install -Dm644 README.md "$stage/usr/share/doc/easel/README.md"
 for name in LICENSE.txt LICENSE CREDITS.html; do
@@ -46,6 +50,9 @@ echo /etc/apparmor.d/easel > "$stage/DEBIAN/conffiles"
 cat > "$stage/DEBIAN/postinst" <<'SCRIPT'
 #!/bin/sh
 set -e
+if command -v gtk-update-icon-cache >/dev/null; then
+    gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
+fi
 if [ "$1" = configure ] && [ -x /sbin/apparmor_parser ] && [ -d /sys/kernel/security/apparmor ]; then
     /sbin/apparmor_parser -r /etc/apparmor.d/easel
 fi

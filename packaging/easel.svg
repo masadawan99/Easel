@@ -1,13 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
- <defs>
-  <linearGradient id="night" x2=".3" y2="1">
-   <stop stop-color="#344456"/><stop offset="1" stop-color="#151b28"/>
-  </linearGradient>
- </defs>
- <rect x="4" y="4" width="120" height="120" rx="29" fill="url(#night)"/>
- <path d="M33 105 64 21l31 84M24 82h80" fill="none" stroke="#ffbb76" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>
- <rect x="23" y="33" width="82" height="44" rx="6" fill="#ecfaf4"/>
- <path d="m23 66 20-18 16 13 17-18 29 24v4q0 6-6 6H29q-6 0-6-6" fill="#44bba5"/>
- <path d="m23 70 20-13 21 9 15-6 26 10v1q0 6-6 6H29q-6 0-6-6" fill="#197382"/>
- <circle cx="91" cy="45" r="6" fill="#ff9261"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="80" height="80">
+ <rect width="80" height="80" rx="18" fill="#202124"/>
+ <g transform="translate(21 11.5)">
+  <path fill="#F24E1E" d="M0 9.5A9.5 9.5 0 0 0 9.5 19H19V0H9.5A9.5 9.5 0 0 0 0 9.5z"/>
+  <path fill="#FF7262" d="M19 0v19h9.5a9.5 9.5 0 1 0 0-19z"/>
+  <path fill="#A259FF" d="M0 28.5A9.5 9.5 0 0 0 9.5 38H19V19H9.5A9.5 9.5 0 0 0 0 28.5z"/>
+  <circle fill="#1ABCFE" cx="28.5" cy="28.5" r="9.5"/>
+  <path fill="#0ACF83" d="M0 47.5A9.5 9.5 0 0 0 9.5 57a9.5 9.5 0 0 0 9.5-9.5V38H9.5A9.5 9.5 0 0 0 0 47.5z"/>
+ </g>
 </svg>
