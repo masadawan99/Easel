@@ -4,7 +4,7 @@ A Rust desktop client for Ubuntu amd64, **unofficial, not affiliated with Figma*
 
 ## Install
 
-From the folder containing the locally built package, run
+Download the `.deb` from the [latest release](https://github.com/masadawan99/Easel/releases/latest), or build it yourself (below). Then, from its folder, run
 
 ```sh
 sudo apt install ./easel_*.deb
