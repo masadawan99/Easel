@@ -268,7 +268,7 @@ enum Action {
     Title(String),
     Address(String),
     Bounds,
-    ImportPlugin(PathBuf),
+    ImportPlugin(Result<PathBuf, String>),
     Strip(String, u64, i32, i32),
     Menu(i32),
     Probe(i32, bool),

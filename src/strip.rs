@@ -147,41 +147,42 @@ impl Desktop {
     }
 }
 
-wrap_run_file_dialog_callback! {
- struct Import{id:u64}
- impl RunFileDialogCallback{
- fn on_file_dialog_dismissed(&self,paths:Option<&mut CefStringList>){
- if let Some(path)=paths.and_then(|p|p.clone().into_iter().next()){
- targeted(self.id,Action::ImportPlugin(PathBuf::from(path)));
- }
- }
- }
+// Only the trusted local strip starts a picker. No path comes from JS.
+fn choose_manifest(id: u64) {
+    std::thread::spawn(move || {
+        let result = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Import trusted plugin — select manifest.json",
+                "--file-filter=Plugin manifest | manifest.json",
+            ])
+            .output();
+        let path = match result {
+            Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+                .map(|s| PathBuf::from(s.strip_suffix('\n').unwrap_or(&s)))
+                .map_err(|_| "The path must be UTF-8".to_owned()),
+            Ok(output) if output.status.code() == Some(1) => return,
+            _ => Err("Could not open the file chooser. Check Zenity.".to_owned()),
+        };
+        targeted(id, Action::ImportPlugin(path));
+    });
 }
 impl Desktop {
-    pub fn plugins(&self, cmd: &str, id: u64, index: i32, path: Option<PathBuf>) {
+    pub fn plugins(&self, cmd: &str, id: u64, index: i32, path: Option<Result<PathBuf, String>>) {
         use easel::plugins;
         let file = profile().join("plugins.json");
         let Some(bar) = self.bar.browser() else {
             return;
         };
         if cmd == "import" {
-            if let Some(host) = bar.host() {
-                let mut filters = CefStringList::new();
-                filters.append(".json");
-                host.run_file_dialog(
-                    FileDialogMode::OPEN,
-                    Some(&"Import trusted plugin — select manifest.json".into()),
-                    None,
-                    Some(&mut filters),
-                    Some(&mut Import::new(self.id)),
-                );
-            }
+            choose_manifest(self.id);
             return;
         }
         let mut options = Vec::new();
         let result = (|| -> Result<&str, String> {
             let update = if path.is_some() || cmd == "remove" {
-                plugins::update(&file, path, id)
+                path.transpose()
+                    .and_then(|path| plugins::update(&file, path, id))
             } else {
                 Ok(())
             };

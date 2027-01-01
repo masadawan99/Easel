@@ -33,7 +33,7 @@ The executable uses an origin-relative library search path. The package includes
 
 **Only import trusted plugins. Plugin code runs with page access** and can read or change your Figma documents and act as you. The manifest permissions do not sandbox it. Choose **Plugins → Import manifest…** in the tab strip, select a local `manifest.json`, then choose a plugin or command and press **Run** in an editable file. **Remove** forgets the whole plugin and leaves its files in place. **Done** returns to tabs.
 
-The local strip controls the file chooser and registry (`~/.local/share/easel/plugins.json`). Web pages cannot supply file paths or request imports. Keep built JavaScript and any HTML under the manifest directory. Easel reads them again on each run (16 MiB total). Reimport after changing names or menu commands. Single and named UI pages are supported. Widgets and parameter prompts are unsupported. This uses Figma’s internal console API, which can change, may close another running plugin and may require a file reload. Client storage uses page IndexedDB.
+The local strip controls the Zenity file chooser and registry (`~/.local/share/easel/plugins.json`). Web pages cannot supply file paths or request imports. Keep built JavaScript and any HTML under the manifest directory. Easel reads them again on each run (16 MiB total). Reimport after changing names or menu commands. Single and named UI pages are supported. Widgets and parameter prompts are unsupported. This uses Figma’s internal console API, which can change, may close another running plugin and may require a file reload. Client storage uses page IndexedDB.
 
 ## Desktop notifications
 
